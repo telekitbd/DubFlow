@@ -4,6 +4,9 @@ DubFlow is a free, no-premium-lock Android project focused on importing a video,
 
 ## Build an APK with GitHub Actions
 
+The workflow explicitly installs Gradle 8.9 and Android SDK platform/build-tools 35 before compiling. It builds the APK before running optional diagnostics, and uploads the APK plus lint/test reports even when a later diagnostic step fails.
+
+
 1. Create a GitHub repository and push the complete contents of this folder to `main`.
 2. Open **Actions → Android APK Build → Run workflow**.
 3. Wait for the workflow to finish.
@@ -13,7 +16,7 @@ The workflow runs Gradle tests, Android lint and `assembleDebug`. It also publis
 
 ## Implemented in this source
 
-- Compact Material 3 dark UI.
+- Compact Material 3 dark UI (version 0.2.1).
 - Android document picker for `video/*` and `audio/*` (the picker is not limited to a short extension list).
 - Android `MediaExtractor` + `MediaMuxer` audio extraction to `Music/DubFlow`.
 - Transcript editor and on-device speech-recognition intent (uses whichever recognition service is installed; may need internet).

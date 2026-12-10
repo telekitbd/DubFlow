@@ -90,9 +90,18 @@ fun DubFlowApp() {
         googleTtsKey = keys["Google Cloud TTS API Key"].orEmpty(), azureKey = keys["Azure Speech Key"].orEmpty(), azureRegion = keys["Azure Region"].orEmpty(),
         sarvamKey = keys["Sarvam AI API Key"].orEmpty(), whisperToken = keys["Hugging Face Whisper Token"].orEmpty(), libreTranslateUrl = keys["LibreTranslate URL"].orEmpty(), libreTranslateKey = keys["LibreTranslate API Key"].orEmpty()
     )
-    fun runJob(message: String, job: suspend () -> String) {
-        busy = true; status = message
-        scope.launch { status = withContext(Dispatchers.IO) { runCatching { job() }.getOrElse { "Error: ${it.message ?: "Unknown error"}" } }; busy = false; Toast.makeText(context, status, Toast.LENGTH_LONG).show() }
+    fun runJob(message: String, onSuccess: (String) -> Unit = {}, job: suspend () -> String) {
+        busy = true
+        status = message
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { job() }.getOrElse { "Error: ${it.message ?: "Unknown error"}" }
+            }
+            status = result
+            if (!result.startsWith("Error:")) onSuccess(result)
+            busy = false
+            Toast.makeText(context, status.take(180), Toast.LENGTH_LONG).show()
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Surface, onBackground = TextMain, onSurface = TextMain)) {
@@ -141,10 +150,13 @@ fun DubFlowApp() {
                         }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Mic, null); Spacer(Modifier.width(8.dp)); Text("Use speech recognition") }
                         OutlinedButton(enabled = !busy && videoUri != null && keys["Hugging Face Whisper Token"].orEmpty().isNotBlank(), onClick = {
                             val v = videoUri!!; val token = keys["Hugging Face Whisper Token"].orEmpty()
-                            runJob("Extracting audio and transcribing with Whisper…") {
+                            runJob("Extracting audio and transcribing with Whisper…", onSuccess = {
+                                transcript = it
+                                status = "Transcription completed"
+                            }) {
                                 val extracted = MediaPipeline.extractAudio(context, v)
                                 val audio = extracted.uri ?: error(extracted.message)
-                                api.transcribeWithWhisper(context, audio, token).getOrThrow().also { transcript = it }
+                                api.transcribeWithWhisper(context, audio, token).getOrThrow()
                             }
                         }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.ClosedCaption, null); Spacer(Modifier.width(8.dp)); Text("Transcribe video with Whisper API") }
                         OutlinedTextField(transcript, { transcript = it }, modifier = Modifier.fillMaxWidth().height(230.dp), label = { Text("Transcript / speaker labels / timestamps") }, placeholder = { Text("[00:00:02] Speaker 1: Hello…\n[00:00:05] Speaker 2: Hi…") })
@@ -157,7 +169,11 @@ fun DubFlowApp() {
                         OutlinedTextField(transcript, { transcript = it }, modifier = Modifier.fillMaxWidth().height(120.dp), label = { Text("Original text") })
                         OutlinedTextField(translated, { translated = it }, modifier = Modifier.fillMaxWidth().height(140.dp), label = { Text("Translated text (editable)") })
                         Button(enabled = !busy, onClick = {
-                            val cfg = config(); runJob("Translating with LibreTranslate…") { api.translate(transcript, sourceLang, targetLang, cfg).getOrThrow().also { translated = it } }
+                            val cfg = config()
+                            runJob("Translating with LibreTranslate…", onSuccess = {
+                                translated = it
+                                status = "Translation completed"
+                            }) { api.translate(transcript, sourceLang, targetLang, cfg).getOrThrow() }
                         }, modifier = Modifier.fillMaxWidth()) { Text("Translate text") }
                         OutlinedButton(enabled = !busy && translated.isNotBlank(), onClick = {
                             val cfg = config(); val textToSpeak = translated
