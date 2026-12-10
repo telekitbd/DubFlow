@@ -140,7 +140,7 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         transcript = if (transcript.isBlank()) text else transcript + "\n" + text
     }
 
-    fun setCustomAudio(uri: Uri) {
+    fun pickCustomAudio(uri: Uri) {
         customAudio = uri
         customAudioName = MediaPipeline.displayName(app, uri)
         audioChoice = AudioChoice.CUSTOM
