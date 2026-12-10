@@ -20,3 +20,11 @@
 - Reworked media extraction and export to use stable non-null local MediaExtractor/MediaMuxer references inside scoped operations.
 - Ensured output Uri values are held in non-null local references before opening file descriptors.
 - Added full `assembleDebug --stacktrace --info` build log capture to the GitHub Actions artifact so any remaining compiler diagnostic is preserved.
+
+## 0.3.0 - Workflow rewrite
+- Import now copies the video into the project with a progress bar and shows thumbnail/metadata and an "Imported" state.
+- Global progress card with percentage, step text and Cancel for all long tasks; result card with Open/Share.
+- New 4-tab UI (Project, Transcript, Translate, Voice) with a 5-step overview; share-to-DubFlow intent.
+- Added Groq Whisper (timestamps), Gemini (speaker + gender detection, translation), per-line TTS with male/female voices, timeline mixing and AAC encoding.
+- Audio replacement converts any decodable audio to AAC; non-AAC video audio is transcoded.
+- API keys persist locally. New adaptive + monochrome launcher icon inside the safe zone.
