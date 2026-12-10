@@ -65,3 +65,7 @@ Use credentials only from accounts you control and follow each provider's curren
 - Automated integration tests on a range of physical Android devices.
 
 This repository is a functional development build, not a claim that all formats, languages, providers or codecs work on every device. Test with copies of media before relying on it for important work.
+
+
+### GitHub Actions SDK setup note
+The workflow uses the Android SDK already installed on GitHub-hosted Ubuntu runners. It intentionally does not call `android-actions/setup-android`, because that action's setup attempted to request the retired `tools` SDK package in the reported environment. The workflow installs only `platform-tools`, `platforms;android-35`, and `build-tools;35.0.0`.
