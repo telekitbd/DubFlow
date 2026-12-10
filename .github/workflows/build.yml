@@ -74,8 +74,11 @@ jobs:
       - name: Validate Gradle configuration
         run: gradle --no-daemon help
 
-      - name: Compile debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Compile debug APK (save full Kotlin diagnostics)
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:assembleDebug --stacktrace --info 2>&1 | tee build.log
 
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
@@ -94,6 +97,7 @@ jobs:
             app/build/outputs/apk/debug/*.apk
             app/build/reports/lint-results-debug.html
             app/build/reports/tests/testDebugUnitTest/**
+            build.log
 
       - name: Publish tagged release APK
         if: startsWith(github.ref, 'refs/tags/v') && success()

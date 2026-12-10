@@ -14,3 +14,9 @@
 - Fixed GitHub Actions Android SDK setup failure caused by the retired `tools` package.
 - Removed the setup action that implicitly requested `tools`; use the runner's preinstalled Android command-line tools instead.
 - Explicitly configure `ANDROID_HOME` / `ANDROID_SDK_ROOT`, accept licenses, and install platform-tools, Android 35, and Build Tools 35.0.0.
+
+
+## 0.2.3
+- Reworked media extraction and export to use stable non-null local MediaExtractor/MediaMuxer references inside scoped operations.
+- Ensured output Uri values are held in non-null local references before opening file descriptors.
+- Added full `assembleDebug --stacktrace --info` build log capture to the GitHub Actions artifact so any remaining compiler diagnostic is preserved.

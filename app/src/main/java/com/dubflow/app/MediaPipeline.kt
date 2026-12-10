@@ -14,99 +14,123 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Android-native remuxing. It does not re-encode; source codecs must be supported by the MP4 muxer. */
+/** Android-native stream-copy remuxing. Source codecs must be supported by the MP4 muxer. */
 object MediaPipeline {
     data class Result(val uri: Uri?, val message: String, val mimeType: String? = null)
 
     fun extractAudio(context: Context, video: Uri): Result {
-        var extractor: MediaExtractor? = null
-        var muxer: MediaMuxer? = null
+        var extractorForCleanup: MediaExtractor? = null
+        var muxerForCleanup: MediaMuxer? = null
         var output: Uri? = null
         return try {
-            extractor = MediaExtractor().apply { setDataSource(context, video, null) }
-            val audioIndex = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            val source = MediaExtractor().apply { setDataSource(context, video, null) }
+            extractorForCleanup = source
+            val audioIndex = (0 until source.trackCount).firstOrNull { index ->
+                source.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: return Result(null, "This video does not contain an audio track.")
-            val format = extractor.getTrackFormat(audioIndex)
+
+            val format = source.getTrackFormat(audioIndex)
             val name = "DubFlow_Audio_${stamp()}.m4a"
-            output = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            val outputUri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4")
                 if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/DubFlow")
             }) ?: return Result(null, "Could not create the output audio file.")
-            val pfd = context.contentResolver.openFileDescriptor(output, "rw") ?: return Result(null, "Could not open the output file.")
-            pfd.use {
-                muxer = MediaMuxer(it.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                extractor.selectTrack(audioIndex)
-                val outTrack = muxer.addTrack(format)
-                muxer.start()
-                copySamples(extractor, muxer, outTrack)
-                muxer.stop()
+            output = outputUri
+
+            val descriptor = context.contentResolver.openFileDescriptor(outputUri, "rw")
+                ?: return Result(null, "Could not open the output file.")
+            descriptor.use { pfd ->
+                val outputMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxerForCleanup = outputMuxer
+                source.selectTrack(audioIndex)
+                val outputTrack = outputMuxer.addTrack(format)
+                outputMuxer.start()
+                copySamples(source, outputMuxer, outputTrack)
+                outputMuxer.stop()
             }
             Result(output, "Audio extracted to Music/DubFlow/$name", "audio/mp4")
         } catch (t: Throwable) {
             output?.let { runCatching { context.contentResolver.delete(it, null, null) } }
             Result(null, "Audio extraction failed: ${t.message ?: "unsupported container or codec"}")
         } finally {
-            runCatching { muxer?.release() }; runCatching { extractor?.release() }
+            runCatching { muxerForCleanup?.release() }
+            runCatching { extractorForCleanup?.release() }
         }
     }
 
-    /** Replaces the video's audio by stream-copying video and the selected audio into an MP4 container. */
+    /** Replaces or removes the video's audio while copying the video stream into an MP4 container. */
     fun replaceAudio(context: Context, video: Uri, replacementAudio: Uri?, muteOriginal: Boolean): Result {
-        var videoExtractor: MediaExtractor? = null
-        var audioExtractor: MediaExtractor? = null
-        var muxer: MediaMuxer? = null
+        var videoExtractorForCleanup: MediaExtractor? = null
+        var audioExtractorForCleanup: MediaExtractor? = null
+        var muxerForCleanup: MediaMuxer? = null
         var output: Uri? = null
         return try {
-            videoExtractor = MediaExtractor().apply { setDataSource(context, video, null) }
-            val videoIndex = (0 until videoExtractor.trackCount).firstOrNull {
-                videoExtractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            val sourceVideo = MediaExtractor().apply { setDataSource(context, video, null) }
+            videoExtractorForCleanup = sourceVideo
+            val videoIndex = (0 until sourceVideo.trackCount).firstOrNull { index ->
+                sourceVideo.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
             } ?: return Result(null, "No video track was found.")
-            val videoFormat = videoExtractor.getTrackFormat(videoIndex)
+            val videoFormat = sourceVideo.getTrackFormat(videoIndex)
+
             val name = "DubFlow_Dubbed_${stamp()}.mp4"
-            output = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            val outputUri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
                 if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/DubFlow")
             }) ?: return Result(null, "Could not create the output video file.")
-            val pfd = context.contentResolver.openFileDescriptor(output, "rw") ?: return Result(null, "Could not open the output video file.")
-            pfd.use {
-                muxer = MediaMuxer(it.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                videoExtractor.selectTrack(videoIndex)
-                val outVideoTrack = muxer.addTrack(videoFormat)
-                var outAudioTrack = -1
+            output = outputUri
+
+            val descriptor = context.contentResolver.openFileDescriptor(outputUri, "rw")
+                ?: return Result(null, "Could not open the output video file.")
+            descriptor.use { pfd ->
+                val outputMuxer = MediaMuxer(pfd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                muxerForCleanup = outputMuxer
+                sourceVideo.selectTrack(videoIndex)
+                val outputVideoTrack = outputMuxer.addTrack(videoFormat)
+                var outputAudioTrack = -1
+                var sourceAudio: MediaExtractor? = null
+
                 if (replacementAudio != null) {
-                    audioExtractor = MediaExtractor().apply { setDataSource(context, replacementAudio, null) }
-                    val audioIndex = (0 until audioExtractor.trackCount).firstOrNull {
-                        audioExtractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-                    } ?: return Result(null, "The selected file contains no audio track.")
-                    audioExtractor.selectTrack(audioIndex)
-                    outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioIndex))
+                    val replacement = MediaExtractor().apply { setDataSource(context, replacementAudio, null) }
+                    audioExtractorForCleanup = replacement
+                    val audioIndex = (0 until replacement.trackCount).firstOrNull { index ->
+                        replacement.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                    } ?: error("The selected file contains no audio track.")
+                    replacement.selectTrack(audioIndex)
+                    outputAudioTrack = outputMuxer.addTrack(replacement.getTrackFormat(audioIndex))
+                    sourceAudio = replacement
                 } else if (!muteOriginal) {
-                    val originalAudioIndex = (0 until videoExtractor.trackCount).firstOrNull {
-                        videoExtractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                    val originalAudioIndex = (0 until sourceVideo.trackCount).firstOrNull { index ->
+                        sourceVideo.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
                     }
                     if (originalAudioIndex != null) {
-                        // Re-open source because the video extractor has already selected its video track.
                         val originalAudio = MediaExtractor().apply { setDataSource(context, video, null) }
+                        audioExtractorForCleanup = originalAudio
                         originalAudio.selectTrack(originalAudioIndex)
-                        audioExtractor = originalAudio
-                        outAudioTrack = muxer.addTrack(originalAudio.getTrackFormat(originalAudioIndex))
+                        outputAudioTrack = outputMuxer.addTrack(originalAudio.getTrackFormat(originalAudioIndex))
+                        sourceAudio = originalAudio
                     }
                 }
-                muxer.setOrientationHint(readRotation(context, video))
-                muxer.start()
-                copySamples(videoExtractor, muxer, outVideoTrack)
-                if (outAudioTrack >= 0 && audioExtractor != null) copySamples(audioExtractor, muxer, outAudioTrack)
-                muxer.stop()
+
+                val rotation = readRotation(context, video)
+                if (rotation != 0) outputMuxer.setOrientationHint(rotation)
+                outputMuxer.start()
+                copySamples(sourceVideo, outputMuxer, outputVideoTrack)
+                val audioToCopy = sourceAudio
+                if (outputAudioTrack >= 0 && audioToCopy != null) {
+                    copySamples(audioToCopy, outputMuxer, outputAudioTrack)
+                }
+                outputMuxer.stop()
             }
             Result(output, "Dubbed video saved to Movies/DubFlow/$name", "video/mp4")
         } catch (t: Throwable) {
             output?.let { runCatching { context.contentResolver.delete(it, null, null) } }
             Result(null, "Export failed: ${t.message ?: "codec/container not supported for MP4 stream copy"}. Try an MP4/H.264 video with AAC audio.")
         } finally {
-            runCatching { muxer?.release() }; runCatching { videoExtractor?.release() }; runCatching { audioExtractor?.release() }
+            runCatching { muxerForCleanup?.release() }
+            runCatching { videoExtractorForCleanup?.release() }
+            runCatching { audioExtractorForCleanup?.release() }
         }
     }
 
@@ -126,13 +150,18 @@ object MediaPipeline {
         }
     }
 
-    private fun readRotation(context: Context, uri: Uri): Int = runCatching {
-        val ex = MediaExtractor().apply { setDataSource(context, uri, null) }
-        val rotation = ex.getTrackFormat((0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
-            .getIntegerOrNull("rotation-degrees") ?: 0
-        ex.release(); rotation
-    }.getOrDefault(0)
+    private fun readRotation(context: Context, uri: Uri): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            val videoIndex = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: return 0
+            runCatching { extractor.getTrackFormat(videoIndex).getInteger("rotation-degrees") }.getOrDefault(0)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
 
-    private fun MediaFormat.getIntegerOrNull(key: String): Int? = runCatching { getInteger(key) }.getOrNull()
     private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 }
