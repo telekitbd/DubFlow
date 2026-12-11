@@ -371,6 +371,201 @@ object MediaPipeline {
         }
     }
 
+    // ---------- MP3 extraction ----------
+
+    private const val MPEG_AUDIO = "audio/mpeg"
+
+    /**
+     * Writes the video's audio to a standard .mp3 file (plays everywhere).
+     * - MP3 tracks are copied frame-for-frame (lossless, instant).
+     * - Everything else Android can decode (AAC, Opus, Vorbis, AC-3 …) is decoded and encoded with LAME.
+     * Returns the peak sample level (0..32767) so the caller can warn about near-silent audio, or -1 if unknown.
+     */
+    fun extractAudioToMp3(
+        context: Context, source: Uri, out: File, bitRateKbps: Int,
+        onProgress: (Float) -> Unit, cancelled: () -> Boolean
+    ): Int {
+        if (audioMime(context, source) == MPEG_AUDIO) {
+            streamCopyMp3(context, source, out, onProgress, cancelled)
+            return -1
+        }
+        return transcodeToMp3(context, source, out, bitRateKbps, false, onProgress, cancelled)
+    }
+
+    /** MediaExtractor hands out raw MP3 frames, and concatenated MP3 frames are a valid .mp3 file. */
+    private fun streamCopyMp3(context: Context, source: Uri, out: File, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
+        val ex = MediaExtractor()
+        try {
+            ex.setDataSource(context, source, null)
+            val idx = findTrack(ex, "audio/")
+            if (idx < 0) error("This file has no audio track.")
+            val fmt = ex.getTrackFormat(idx)
+            ex.selectTrack(idx)
+            out.parentFile?.mkdirs()
+            out.delete()
+            val totalUs = durationUs(fmt)
+            val buffer = ByteBuffer.allocate(bufferFor(fmt))
+            val bytes = ByteArray(buffer.capacity())
+            var lastReport = -1_000_000L
+            java.io.FileOutputStream(out).buffered(64 * 1024).use { os ->
+                while (true) {
+                    if (cancelled()) throw CancelledException()
+                    buffer.clear()
+                    val size = ex.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    buffer.position(0)
+                    buffer.get(bytes, 0, size)
+                    os.write(bytes, 0, size)
+                    val t = ex.sampleTime
+                    if (totalUs > 0 && t - lastReport > 250_000L) {
+                        lastReport = t
+                        onProgress((t.toFloat() / totalUs).coerceIn(0f, 1f))
+                    }
+                    ex.advance()
+                }
+            }
+            onProgress(1f)
+        } catch (t: Throwable) {
+            out.delete()
+            throw t
+        } finally {
+            runCatching { ex.release() }
+        }
+    }
+
+    /** Decode any Android-supported audio and encode it as MP3 (stereo is kept unless forceMono). */
+    fun transcodeToMp3(
+        context: Context, source: Uri, out: File, bitRateKbps: Int, forceMono: Boolean,
+        onProgress: (Float) -> Unit, cancelled: () -> Boolean
+    ): Int {
+        var peak = 0
+        val ex = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var writer: Mp3FileWriter? = null
+        var finished = false
+        try {
+            ex.setDataSource(context, source, null)
+            val idx = findTrack(ex, "audio/")
+            if (idx < 0) error("This file has no audio track.")
+            ex.selectTrack(idx)
+            val fmt = ex.getTrackFormat(idx)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: error("Unknown audio format.")
+            val totalUs = durationUs(fmt)
+            val dec = try {
+                MediaCodec.createDecoderByType(mime)
+            } catch (t: Throwable) {
+                error("This phone cannot decode the video's audio format ($mime).")
+            }
+            decoder = dec
+            dec.configure(fmt, null, null, 0)
+            dec.start()
+            var channels = runCatching { fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(2)
+            var rate = runCatching { fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(44100)
+            var pcmFloat = false
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            out.parentFile?.mkdirs()
+            out.delete()
+            while (!outputDone) {
+                if (cancelled()) throw CancelledException()
+                if (!inputDone) {
+                    val i = dec.dequeueInputBuffer(10_000)
+                    if (i >= 0) {
+                        val ib = dec.getInputBuffer(i) ?: error("Decoder input buffer unavailable.")
+                        val size = ex.readSampleData(ib, 0)
+                        if (size < 0) {
+                            dec.queueInputBuffer(i, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            dec.queueInputBuffer(i, 0, size, ex.sampleTime, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val o = dec.dequeueOutputBuffer(info, 10_000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val f = dec.outputFormat
+                    channels = runCatching { f.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrDefault(channels)
+                    rate = runCatching { f.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(rate)
+                    pcmFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+                } else if (o >= 0) {
+                    if (info.size > 0) {
+                        val ob = dec.getOutputBuffer(o)
+                        if (ob != null) {
+                            ob.position(info.offset)
+                            ob.limit(info.offset + info.size)
+                            ob.order(ByteOrder.LITTLE_ENDIAN)
+                            val outCh = if (forceMono || channels < 2) 1 else 2
+                            val w = writer ?: Mp3FileWriter(out, rate, outCh, bitRateKbps).also { writer = it }
+                            val l = ShortArray(info.size / ((if (pcmFloat) 4 else 2) * channels.coerceAtLeast(1)))
+                            val r = if (outCh == 2) ShortArray(l.size) else l
+                            downmix(ob, channels, pcmFloat, l, r, outCh == 2)
+                            peak = maxOf(peak, AudioStats.peak(l), if (r !== l) AudioStats.peak(r) else 0)
+                            w.write(l, r, l.size)
+                        }
+                        if (totalUs > 0) onProgress((info.presentationTimeUs.toFloat() / totalUs).coerceIn(0f, 1f))
+                    }
+                    dec.releaseOutputBuffer(o, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                }
+            }
+            val w = writer ?: error("No audio could be decoded from this file.")
+            w.finish()
+            finished = true
+            if (out.length() < 1000L) error("The MP3 file came out empty.")
+            onProgress(1f)
+            return peak
+        } catch (t: Throwable) {
+            if (!finished) out.delete()
+            throw t
+        } finally {
+            if (!finished) runCatching { writer?.abort() }
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { ex.release() }
+        }
+    }
+
+    /**
+     * Splits interleaved PCM into left/right (stereo = true) or one mixed mono channel (written to [left]).
+     * Surround (5.1 / 7.1, Android channel order FL FR FC LFE BL BR [SL SR]) is folded down to stereo.
+     */
+    private fun downmix(buf: ByteBuffer, channels: Int, isFloat: Boolean, left: ShortArray, right: ShortArray, stereo: Boolean) {
+        val ch = channels.coerceAtLeast(1)
+        val frames = left.size
+        val sb = if (isFloat) null else buf.asShortBuffer()
+        val fb = if (isFloat) buf.asFloatBuffer() else null
+        val x = FloatArray(ch)
+        val k = if (ch >= 8) 1f / (1f + 0.707f * 3f) else 1f / (1f + 0.707f * 2f)
+        for (f in 0 until frames) {
+            for (c in 0 until ch) x[c] = if (fb != null) fb.get() * 32767f else sb!!.get().toFloat()
+            var l: Float
+            var r: Float
+            if (ch == 1) {
+                l = x[0]; r = x[0]
+            } else if (ch == 2) {
+                l = x[0]; r = x[1]
+            } else if (ch >= 6) {
+                l = x[0] + 0.707f * x[2] + 0.707f * x[4]
+                r = x[1] + 0.707f * x[2] + 0.707f * x[5]
+                if (ch >= 8) { l += 0.707f * x[6]; r += 0.707f * x[7] }
+                l *= k; r *= k
+            } else {
+                var sl = 0f; var sr = 0f; var nl = 0; var nr = 0
+                for (c in 0 until ch) if (c % 2 == 0) { sl += x[c]; nl++ } else { sr += x[c]; nr++ }
+                l = sl / nl; r = if (nr > 0) sr / nr else l
+            }
+            if (stereo) {
+                left[f] = l.coerceIn(-32768f, 32767f).toInt().toShort()
+                right[f] = r.coerceIn(-32768f, 32767f).toInt().toShort()
+            } else {
+                left[f] = ((l + r) / 2f).coerceIn(-32768f, 32767f).toInt().toShort()
+            }
+        }
+    }
+
     private fun toMono(buf: ByteBuffer, size: Int, channels: Int, isFloat: Boolean): ShortArray {
         val ch = channels.coerceAtLeast(1)
         if (isFloat) {

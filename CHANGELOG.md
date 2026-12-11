@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 - MP3 audio extraction
+- "Extract audio" now saves a standard MP3 (192 kbps, stereo kept) instead of an AAC .m4a that some players refused to play.
+- MP3 audio inside a video is copied losslessly; AAC / Opus / Vorbis / AC-3 etc. are decoded and encoded with the bundled LAME encoder (pure Java, no extra download or permissions). 5.1 / 7.1 audio is folded down to stereo.
+- Clear error messages when the phone cannot decode the video's audio format, and empty output files are rejected.
+
 ## 0.4.0 - On-device dubbing, permanent keys, UI refresh
 - Keys are mirrored to DubFlow/settings.json (MANAGE_EXTERNAL_STORAGE / legacy storage permission) and restored after reinstall; "Delete all saved keys" is the only way to remove them.
 - Added the "On this phone" engine: ML Kit offline translation + Android TextToSpeech voices (male/female via voice names or pitch).

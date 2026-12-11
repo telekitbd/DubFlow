@@ -361,13 +361,14 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
             return
         }
         launchJob(JobKind.EXTRACT, "Extracting audio", "Reading audio track…") { report ->
-            val tmp = File(tempDir, "extract.m4a")
-            val peak = MediaPipeline.extractAudioToFile(app, Uri.fromFile(v.file), tmp, false, { report(it * 0.85f, null) }, { cancelRequested })
+            // MP3 plays in every player; AAC-in-MP4 (.m4a) written by MediaMuxer was rejected by some of them.
+            val tmp = File(tempDir, "extract.mp3")
+            val peak = MediaPipeline.extractAudioToMp3(app, Uri.fromFile(v.file), tmp, 192, { report(it * 0.85f, null) }, { cancelRequested })
             report(0.85f, "Saving to Music/DubFlow…")
-            val name = "DubFlow_Audio_${stamp()}.m4a"
-            val uri = MediaPipeline.publish(app, tmp, name, "audio/mp4", false, { report(0.85f + it * 0.15f, null) }, { cancelRequested })
+            val name = "DubFlow_Audio_${stamp()}.mp3"
+            val uri = MediaPipeline.publish(app, tmp, name, "audio/mpeg", false, { report(0.85f + it * 0.15f, null) }, { cancelRequested })
             val warn = if (peak in 0..99) " ⚠ The audio in this video is almost silent." else ""
-            JobResult("Saved to Music/DubFlow/$name$warn", uri, "audio/mp4")
+            JobResult("Saved to Music/DubFlow/$name$warn", uri, "audio/mpeg")
         }
     }
 

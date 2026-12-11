@@ -36,3 +36,7 @@ Push this folder to GitHub → **Actions → Android APK Build → Run workflow*
 - Needs Android 10+ for saving to Movies/Music via MediaStore.
 - Transcription (speech to text) still needs a free Groq or Gemini key; only translation and voice are fully on-device.
 - Offline voices need the phone's voice data for the target language (Settings → Phone voice settings).
+
+## Third-party code
+
+MP3 export uses a Java port of the LAME encoder (jump3r / java-lame 3.98.4, LGPL), vendored under `app/src/main/java/net/sourceforge/lame`. Its licence is in `LICENSE-LAME-LGPL.txt` next to the sources.

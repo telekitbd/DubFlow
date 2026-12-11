@@ -555,8 +555,8 @@ fun ProjectScreen(
 
     DeviceCard(state)
 
-    SectionCard("Quick tool", Icons.Default.GraphicEq, "Save the original audio as an M4A file", Pal.Mint) {
-        SoftButton("Extract audio to Music/DubFlow", Icons.Default.GraphicEq, v != null && !state.isBusy) { state.extractAudioTool() }
+    SectionCard("Quick tool", Icons.Default.GraphicEq, "Save the original audio as an MP3 file", Pal.Mint) {
+        SoftButton("Extract audio to MP3 (Music/DubFlow)", Icons.Default.GraphicEq, v != null && !state.isBusy) { state.extractAudioTool() }
     }
 }
 

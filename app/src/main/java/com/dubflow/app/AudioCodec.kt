@@ -4,7 +4,12 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import net.sourceforge.lame.mp3.Lame
+import net.sourceforge.lame.mp3.MPEGMode
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.nio.ByteOrder
 
 /** Streaming linear resampler for mono 16-bit PCM. Also used to speed lines up (inRate > outRate). */
@@ -130,5 +135,69 @@ class AacFileWriter(out: File, private val sampleRate: Int, bitRate: Int) {
         runCatching { codec.release() }
         runCatching { if (muxerStarted) muxer.stop() }
         runCatching { muxer.release() }
+    }
+}
+
+/**
+ * Encodes 16-bit PCM (mono or stereo) to a standard MP3 file using the bundled LAME encoder (pure Java, see
+ * net.sourceforge.lame). MP3 plays in every player, unlike AAC-in-MP4 files written by MediaMuxer.
+ * Input sample rates LAME does not support natively (e.g. 96 kHz) are resampled by LAME itself.
+ */
+class Mp3FileWriter(out: File, sampleRate: Int, private val channels: Int, bitRateKbps: Int) {
+    private val lame = Lame()
+    private val os: OutputStream
+    private var closed = false
+    private var left = FloatArray(0)
+    private var right = FloatArray(0)
+
+    init {
+        out.parentFile?.mkdirs()
+        out.delete()
+        val f = lame.flags
+        f.setInNumChannels(channels)
+        f.setInSampleRate(sampleRate)
+        f.setMode(if (channels == 1) MPEGMode.MONO else MPEGMode.JOINT_STEREO)
+        // MPEG-2 (below 32 kHz) tops out at 160 kbps.
+        f.setBitRate(if (sampleRate < 32000) minOf(bitRateKbps, 160) else bitRateKbps)
+        f.setQuality(Lame.QUALITY_MIDDLE)
+        lame.id3.init(f)
+        f.setWriteId3tagAutomatic(false)
+        f.setFindReplayGain(false)
+        val rc = lame.initParams()
+        if (rc < 0) error("The MP3 encoder does not support this audio (code $rc).")
+        os = BufferedOutputStream(FileOutputStream(out), 64 * 1024)
+    }
+
+    /** right may be the same array as left (or ignored) for mono. */
+    fun write(l: ShortArray, r: ShortArray, count: Int) {
+        if (count <= 0) return
+        if (left.size < count) {
+            left = FloatArray(count)
+            right = FloatArray(count)
+        }
+        // LAME's float API expects samples scaled to the 32-bit range (16-bit value * 65536).
+        for (i in 0 until count) left[i] = l[i] * 65536f
+        if (channels > 1) for (i in 0 until count) right[i] = r[i] * 65536f
+        val buf = ByteArray((count * 1.25 + 7200).toInt())
+        val n = lame.encodeBuffer(left, if (channels > 1) right else left, count, buf)
+        if (n < 0) error("The MP3 encoder failed (code $n).")
+        if (n > 0) os.write(buf, 0, n)
+    }
+
+    fun finish() {
+        val buf = ByteArray(8192)
+        val n = lame.encodeFlush(buf)
+        if (n > 0) os.write(buf, 0, n)
+        os.flush()
+        close()
+    }
+
+    fun abort() = close()
+
+    private fun close() {
+        if (closed) return
+        closed = true
+        runCatching { os.close() }
+        runCatching { lame.close() }
     }
 }
