@@ -23,6 +23,8 @@ data class VideoInfo(
     val audioMime: String
 ) {
     val hasAudio: Boolean get() = audioMime.isNotEmpty()
+    /** True when the imported file is an audio file (MP3, M4A, WAV…) with no picture. */
+    val isAudioOnly: Boolean get() = videoMime.isEmpty()
 }
 
 data class Segment(val startMs: Long, val endMs: Long, val speaker: String, val text: String)

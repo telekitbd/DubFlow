@@ -107,7 +107,7 @@ object MediaPipeline {
         } finally {
             runCatching { ex.release() }
         }
-        if (videoMime.isEmpty()) error("No video track found. Android may not support this file format.")
+        if (videoMime.isEmpty() && audioMime.isEmpty()) error("No video or audio track found. Android may not support this file format.")
         return VideoInfo(file, displayName, file.length(), duration, w, h, rot, videoMime, audioMime)
     }
 

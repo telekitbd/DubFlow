@@ -489,14 +489,14 @@ fun ProjectScreen(
                 val w = if (swap) v.height else v.width
                 val h = if (swap) v.width else v.height
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill("${w}×${h}", Pal.Accent)
+                    if (v.isAudioOnly) Pill("Audio only", Pal.Accent) else Pill("${w}×${h}", Pal.Accent)
                     Pill(fmtSize(v.sizeBytes), Pal.Mint)
-                    Pill("${codecName(v.videoMime)} / ${codecName(v.audioMime)}", Pal.Muted)
+                    Pill(if (v.isAudioOnly) codecName(v.audioMime) else "${codecName(v.videoMime)} / ${codecName(v.audioMime)}", Pal.Muted)
                 }
                 if (!v.hasAudio) Text("This video has no audio track, so it can't be transcribed. You can still add a new voice.", color = Pal.Error, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onPick, enabled = !state.isBusy, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.SwapHoriz, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change video")
+                        Icon(Icons.Default.SwapHoriz, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Change file")
                     }
                     TextButton(onClick = onRemove, enabled = !state.isBusy) {
                         Icon(Icons.Default.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Remove")
@@ -514,13 +514,13 @@ fun ProjectScreen(
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Movie, null, tint = Color.White, modifier = Modifier.size(30.dp))
                 }
-                Text("Dub any video into your language", fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp, color = Color.White)
+                Text("Dub any video or audio into your language", fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp, color = Color.White)
                 Text(
-                    "Transcribe, translate and speak it with male and female voices, then export a new MP4. " +
+                    "Transcribe, translate and speak it with male and female voices, then export a new MP4 (or MP3 for an audio file). " +
                         if (state.isDeviceEngine) "Translation and voice run on this phone." else "Using your cloud keys.",
                     color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, lineHeight = 18.sp
                 )
-                BigButton("Import video", Icons.Default.VideoFile, !state.isBusy, onPick)
+                BigButton("Import video or audio", Icons.Default.VideoFile, !state.isBusy, onPick)
             }
         }
     }
@@ -537,17 +537,17 @@ fun ProjectScreen(
             else -> state.page = Page.VOICE
         }
     }
-    val titles = listOf("Import video", "Transcript", "Translate", "Dubbed voice", "Export MP4")
+    val titles = listOf("Import video or audio", "Transcript", "Translate", "Dubbed voice", if (state.isAudioOnly) "Export MP3" else "Export MP4")
     SectionCard(
         "Your dubbing steps", Icons.Default.AutoAwesome, "${done.count { it }} of 5 complete",
         trailing = { Pill(if (state.isDeviceEngine) "On this phone" else "Cloud", if (state.isDeviceEngine) Pal.Mint else Pal.Accent) }
     ) {
         LinearProgressIndicator(progress = { done.count { it } / 5f }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
-        PipelineRow(1, Icons.Default.VideoFile, titles[0], if (v != null) "Ready · ${fmtDuration(v.durationMs)}" else "Choose a video from your phone", status(0)) { go(0) }
+        PipelineRow(1, Icons.Default.VideoFile, titles[0], if (v != null) "Ready · ${fmtDuration(v.durationMs)}" else "Choose a video or MP3 from your phone", status(0)) { go(0) }
         PipelineRow(2, Icons.Default.Subtitles, titles[1], if (segCount > 0) "$segCount lines · $speakers speaker(s)" else "Speech to text with timestamps", status(1)) { go(1) }
         PipelineRow(3, Icons.Default.Translate, titles[2], if (trSegs > 0) "${state.targetLang} · $trSegs lines" else "Into ${state.targetLang}", status(2)) { go(2) }
         PipelineRow(4, Icons.Default.RecordVoiceOver, titles[3], if (state.dubAudio != null) "Voice track ready" else "Male / female voice per speaker", status(3)) { go(3) }
-        PipelineRow(5, Icons.Default.Movie, titles[4], if (state.lastExport != null) "Exported to Movies/DubFlow" else "Video + new audio", status(4)) { go(4) }
+        PipelineRow(5, Icons.Default.Movie, titles[4], if (state.lastExport != null) (if (state.isAudioOnly) "Exported to Music/DubFlow" else "Exported to Movies/DubFlow") else (if (state.isAudioOnly) "Dubbed voice as MP3" else "Video + new audio"), status(4)) { go(4) }
         if (nextIdx in 1..4 && v != null) {
             BigButton("Continue: ${titles[nextIdx]}", Icons.AutoMirrored.Filled.ArrowForward, !state.isBusy) { go(nextIdx) }
         }
@@ -573,7 +573,7 @@ fun TranscriptScreen(state: ProjectState, onSpeech: () -> Unit) {
             SoftButton("Hugging Face Whisper", Icons.Default.Subtitles, hasVideo && !state.isBusy) { state.transcribeHuggingFace() }
         }
         SoftButton("Dictate with phone speech recognition", Icons.Default.Mic, !state.isBusy) { onSpeech() }
-        if (!hasVideo) Muted("Import a video on the Project tab first.")
+        if (!hasVideo) Muted("Import a video or audio file on the Project tab first.")
         else Muted("Free keys: Groq (console.groq.com) and Gemini (aistudio.google.com). Add them in Settings once; they stay saved.")
     }
 
@@ -675,7 +675,7 @@ fun VoiceScreen(state: ProjectState, onPickAudio: () -> Unit, onOpen: (Uri, Stri
         trailing = { Pill(if (device) "On this phone" else "Cloud", if (device) Pal.Mint else Pal.Accent) }
     ) {
         if (device) Muted("Uses your processor and RAM, no internet or key. If a voice is missing, download it from Settings → Phone voice settings.")
-        else if (providers.isEmpty()) Muted("Add Azure, Google, Sarvam or ElevenLabs in Settings, or switch to On this phone.")
+        else if (providers.isEmpty()) Muted("Add a free Gemini key (natural voices), or Azure, Google, Sarvam, ElevenLabs, in Settings, or switch to On this phone.")
         Text("Max speed-up for long lines: ${String.format(Locale.US, "%.2f", state.maxSpeed)}×", fontSize = 13.sp)
         Slider(state.maxSpeed, { state.maxSpeed = it }, valueRange = 1.0f..1.6f)
         BigButton("Generate dubbed voice", Icons.Default.RecordVoiceOver, state.translated.isNotBlank() && !state.isBusy) { state.renderVoice() }
@@ -693,7 +693,7 @@ fun VoiceScreen(state: ProjectState, onPickAudio: () -> Unit, onOpen: (Uri, Stri
     val speakers = TranscriptUtils.speakers(state.translated)
     if (speakers.isNotEmpty()) SpeakersCard(state, speakers)
 
-    SectionCard("Audio for the video", Icons.Default.MusicNote, "Pick what the exported video plays", Pal.Mint) {
+    if (!state.isAudioOnly) SectionCard("Audio for the video", Icons.Default.MusicNote, "Pick what the exported video plays", Pal.Mint) {
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ChoiceTile(
                 state.audioChoice == AudioChoice.DUB, Icons.Default.RecordVoiceOver, "Dubbed voice",
@@ -727,9 +727,10 @@ fun VoiceScreen(state: ProjectState, onPickAudio: () -> Unit, onOpen: (Uri, Stri
         Muted("Any audio Android can decode works (MP3, WAV, M4A…). It is converted to AAC automatically.")
     }
 
-    SectionCard("Export", Icons.Default.Movie, "Saved to Movies/DubFlow") {
-        BigButton("Export MP4", Icons.Default.Movie, state.video != null && !state.isBusy) { state.exportVideo() }
-        Muted("The video image is copied without re-encoding, so it is fast and keeps full quality. H.264 / H.265 videos work best.")
+    SectionCard("Export", Icons.Default.Movie, if (state.isAudioOnly) "Saved to Music/DubFlow" else "Saved to Movies/DubFlow") {
+        BigButton(if (state.isAudioOnly) "Export MP3" else "Export MP4", Icons.Default.Movie, state.video != null && !state.isBusy) { state.exportVideo() }
+        if (state.isAudioOnly) Muted("Saves the dubbed voice as a normal MP3 that plays in any player.")
+        else Muted("The video image is copied without re-encoding, so it is fast and keeps full quality. H.264 / H.265 videos work best.")
         val r = state.lastExport
         val u = r?.uri
         val m = r?.mime

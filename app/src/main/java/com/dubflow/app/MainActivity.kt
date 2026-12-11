@@ -184,7 +184,7 @@ fun DubFlowApp(incoming: Uri?, resumeTick: Int, onIncomingHandled: () -> Unit) {
     LaunchedEffect(state.isBusy) { view.keepScreenOn = state.isBusy }
     BackHandler(enabled = state.page != Page.PROJECT) { state.page = Page.PROJECT }
 
-    val pickVideo: () -> Unit = { videoPicker.launch(arrayOf("video/*")) }
+    val pickVideo: () -> Unit = { videoPicker.launch(arrayOf("video/*", "audio/*")) }
     val pickAudio: () -> Unit = { audioPicker.launch(arrayOf("audio/*")) }
     val startSpeech: () -> Unit = {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

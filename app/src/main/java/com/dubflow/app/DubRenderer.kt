@@ -25,7 +25,7 @@ object DubRenderer {
     fun render(
         synth: (String, Gender) -> SpeechResult, segments: List<Segment>,
         genderOf: (String) -> Gender, totalMs: Long, maxSpeed: Float, out: File,
-        onProgress: (Float, String) -> Unit, cancelled: () -> Boolean
+        onProgress: (Float, String) -> Unit, cancelled: () -> Boolean, asMp3: Boolean = false
     ): Report {
         val n = segments.size
         if (n == 0) error("There are no lines to speak.")
@@ -80,7 +80,9 @@ object DubRenderer {
         var total = totalMs * RATE / 1000
         for (p in sorted) total = maxOf(total, p.start + p.samples.size)
 
-        val w = AacFileWriter(out, RATE, 48_000)
+        // Audio projects get a plain MP3; video projects keep AAC (needed inside an MP4).
+        val aac = if (asMp3) null else AacFileWriter(out, RATE, 48_000)
+        val mp3 = if (asMp3) Mp3FileWriter(out, RATE, 1, 128) else null
         try {
             val block = 4096
             val acc = IntArray(block)
@@ -106,16 +108,17 @@ object DubRenderer {
                     k++
                 }
                 for (j in 0 until len) chunk[j] = (acc[j] * gain).toInt().coerceIn(-32768, 32767).toShort()
-                w.write(chunk, len)
+                if (mp3 != null) mp3.write(chunk, chunk, len) else aac?.write(chunk, len)
                 pos += len
                 if (pos - lastReport > RATE * 2L) {
                     lastReport = pos
                     onProgress(0.8f + 0.2f * (pos.toFloat() / total), "Encoding audio")
                 }
             }
-            w.finish()
+            if (mp3 != null) mp3.finish() else aac?.finish()
         } catch (t: Throwable) {
-            w.abort()
+            aac?.abort()
+            mp3?.abort()
             throw t
         }
         return Report(n - failed, failed, spedUp, overlaps, providers, firstError)

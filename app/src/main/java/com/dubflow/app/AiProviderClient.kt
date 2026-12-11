@@ -33,6 +33,7 @@ data class ProviderConfig(
         if (sarvamKey.isNotBlank()) l.add("Sarvam AI")
         if (googleTtsKey.isNotBlank()) l.add("Google Cloud TTS")
         if (azureKey.isNotBlank() && azureRegion.isNotBlank()) l.add("Azure Speech")
+        if (geminiKey.isNotBlank()) l.add("Gemini voices")
         return l
     }
 }
@@ -227,6 +228,7 @@ class AiProviderClient {
         if (cfg.sarvamKey.isNotBlank()) attempts.add("Sarvam AI" to { sarvam(text, language, gender, cfg) })
         if (cfg.googleTtsKey.isNotBlank()) attempts.add("Google Cloud TTS" to { googleTts(text, language, gender, cfg) })
         if (cfg.azureKey.isNotBlank() && cfg.azureRegion.isNotBlank()) attempts.add("Azure Speech" to { azureTts(text, language, gender, cfg) })
+        if (cfg.geminiKey.isNotBlank()) attempts.add("Gemini voices" to { geminiTts(text, gender, cfg) })
         if (attempts.isEmpty()) return SpeechResult(null, "None", "No voice provider is configured.")
         val errors = ArrayList<String>()
         for ((name, call) in attempts) {
@@ -245,6 +247,56 @@ class AiProviderClient {
             }
         }
         return SpeechResult(null, "None", errors.joinToString(" | "))
+    }
+
+    /**
+     * Gemini speech models: natural, human-sounding voices that pick the language from the text itself.
+     * Uses the same free Gemini API key as translation. Model names change over time, so a few are tried in order.
+     */
+    private fun geminiTts(text: String, gender: Gender, cfg: ProviderConfig): Pcm {
+        val voice = if (gender == Gender.FEMALE) "Kore" else "Orus"
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))))
+            .put(
+                "generationConfig", JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put(
+                        "speechConfig", JSONObject().put(
+                            "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))
+                        )
+                    )
+            )
+        var last: Throwable? = null
+        for (model in listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts")) {
+            try {
+                val req = Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .addHeader("x-goog-api-key", cfg.geminiKey.trim())
+                    .post(body.toString().toRequestBody(jsonType)).build()
+                val resp = JSONObject(executeText(req, "Gemini voices"))
+                val parts = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                var data = ""
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data") ?: continue
+                        val d = inline.optString("data")
+                        if (d.isNotEmpty()) { data = d; break }
+                    }
+                }
+                if (data.isEmpty()) error("Gemini voices returned no audio: ${resp.toString().take(160)}")
+                val bytes = Base64.getDecoder().decode(data)
+                val isWav = bytes.size > 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                    bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+                return if (isWav) parseWav(bytes) else Pcm(rawPcm(bytes), 24000)
+            } catch (t: Throwable) {
+                last = t
+                val m = t.message ?: ""
+                // Unknown or retired model name: try the next one. Anything else (bad key, quota) is reported as is.
+                if (m.contains("HTTP 404") || m.contains("HTTP 400")) continue
+                throw t
+            }
+        }
+        throw last ?: IllegalStateException("Gemini voices failed")
     }
 
     private fun elevenLabs(text: String, gender: Gender, cfg: ProviderConfig): Pcm {

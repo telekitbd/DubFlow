@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 - Audio projects and natural Gemini voices
+- You can now import an MP3 (or any audio file) as the project, not only a video. Transcript, translate and voice work the same; the result is exported as an MP3 to Music/DubFlow.
+- New "Gemini voices" provider: natural male/female voices from the same free Gemini API key already used for translation. It is tried after any other configured voice provider and shows in the Voice tab.
+- Dubbed audio for audio projects is written as MP3 directly. Video projects are unchanged (AAC inside MP4).
+- Speech-to-text still needs a free Groq or Gemini key (Settings), or phone dictation.
+
 ## 0.4.1 - MP3 audio extraction
 - "Extract audio" now saves a standard MP3 (192 kbps, stereo kept) instead of an AAC .m4a that some players refused to play.
 - MP3 audio inside a video is copied losslessly; AAC / Opus / Vorbis / AC-3 etc. are decoded and encoded with the bundled LAME encoder (pure Java, no extra download or permissions). 5.1 / 7.1 audio is folded down to stereo.

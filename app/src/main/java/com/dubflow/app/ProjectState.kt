@@ -112,6 +112,8 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
     fun setting(key: String): String = settings[key] ?: ""
 
     val isDeviceEngine: Boolean get() = setting(Keys.ENGINE) != "cloud"
+    /** The project was started from an audio file (e.g. MP3): output is an MP3, not an MP4. */
+    val isAudioOnly: Boolean get() = video?.isAudioOnly == true
 
     fun setSetting(key: String, value: String) {
         settings[key] = value
@@ -269,7 +271,7 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         val f = File(workDir, fileName)
         if (!f.exists()) return
         val name = prefs.getString("videoName", f.name) ?: f.name
-        val dub = File(workDir, "dub.m4a")
+        val dub = listOf("dub.mp3", "dub.m4a").map { File(workDir, it) }.firstOrNull { it.exists() && it.length() > 1000 } ?: File(workDir, "dub.m4a")
         if (dub.exists() && dub.length() > 1000) {
             dubAudio = dub
             dubReport = prefs.getString("dubReport", "") ?: ""
@@ -503,14 +505,16 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         val gmap = genders.toMap()
         val speed = maxSpeed
         val lang = targetLang
+        val audioOnly = isAudioOnly
+        val dubName = if (audioOnly) "dub.mp3" else "dub.m4a"
         launchJob(JobKind.VOICE, "Generating dubbed voice", "Starting…", onSuccess = {
-            val f = File(workDir, "dub.m4a")
+            val f = File(workDir, dubName)
             dubAudio = f
             dubReport = it.note
             audioChoice = AudioChoice.DUB
             prefs.edit().putString("dubReport", it.note).apply()
         }) { report ->
-            val tmp = File(tempDir, "dub_tmp.m4a")
+            val tmp = File(tempDir, if (audioOnly) "dub_tmp.mp3" else "dub_tmp.m4a")
             var phoneVoice: OnDeviceTts? = null
             try {
                 val synth: (String, Gender) -> SpeechResult
@@ -524,8 +528,8 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
                     synth = { text, g -> api.synthesize(text, lang, g, cfg) }
                 }
                 val rep = DubRenderer.render(synth, segs, { gmap[it] ?: Gender.FEMALE }, total, speed, tmp,
-                    { p, s -> report(p, s) }, { cancelRequested })
-                val dest = File(workDir, "dub.m4a")
+                    { p, s -> report(p, s) }, { cancelRequested }, audioOnly)
+                val dest = File(workDir, dubName)
                 dest.delete()
                 if (!tmp.renameTo(dest)) {
                     tmp.copyTo(dest, true)
@@ -540,8 +544,29 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
 
     // ---------- 5. export ----------
 
+    /** Audio projects: save the dubbed voice as an MP3 in Music/DubFlow. */
+    private fun exportAudio() {
+        val dub = dubAudio
+        if (dub == null || !dub.exists()) {
+            notice = "Generate the dubbed voice first."
+            return
+        }
+        launchJob(JobKind.EXPORT, "Exporting MP3", "Preparing…", onSuccess = { lastExport = it }) { report ->
+            val tmp = File(tempDir, "export.mp3")
+            dub.copyTo(tmp, true)
+            report(0.5f, "Saving to Music/DubFlow…")
+            val name = "DubFlow_${stamp()}.mp3"
+            val uri = MediaPipeline.publish(app, tmp, name, "audio/mpeg", false, { report(0.5f + it * 0.5f, null) }, { cancelRequested })
+            JobResult("Saved to Music/DubFlow/$name", uri, "audio/mpeg")
+        }
+    }
+
     fun exportVideo() {
         val v = video ?: return
+        if (v.isAudioOnly) {
+            exportAudio()
+            return
+        }
         val choice = audioChoice
         val audioUri: Uri? = when (choice) {
             AudioChoice.DUB -> dubAudio?.let { Uri.fromFile(it) }
