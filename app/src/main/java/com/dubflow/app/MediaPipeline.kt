@@ -182,6 +182,56 @@ object MediaPipeline {
         onProgress(1f)
     }
 
+    private fun interleave(
+        vex: MediaExtractor, vTrack: Int, vBufSize: Int,
+        aex: MediaExtractor?, aTrack: Int, aBufSize: Int, audioMaxUs: Long,
+        muxer: MediaMuxer, durationUs: Long,
+        onProgress: (Float) -> Unit, cancelled: () -> Boolean
+    ) {
+        val vBuf = ByteBuffer.allocate(vBufSize)
+        val aBuf = ByteBuffer.allocate(maxOf(aBufSize, 1))
+        val info = MediaCodec.BufferInfo()
+        var vTime = vex.sampleTime
+        var aTime = if (aex != null && aTrack >= 0) aex.sampleTime else -1L
+        var lastReport = -1_000_000L
+        while (vTime >= 0 || aTime >= 0) {
+            if (cancelled()) throw CancelledException()
+            val takeAudio = aex != null && aTime >= 0 && (vTime < 0 || aTime <= vTime)
+            if (takeAudio && aex != null) {
+                if (audioMaxUs > 0 && aTime > audioMaxUs) {
+                    aTime = -1L
+                    continue
+                }
+                aBuf.clear()
+                val size = aex.readSampleData(aBuf, 0)
+                if (size < 0) {
+                    aTime = -1L
+                    continue
+                }
+                info.set(0, size, aTime, aex.sampleFlags)
+                muxer.writeSampleData(aTrack, aBuf, info)
+                aex.advance()
+                aTime = aex.sampleTime
+            } else {
+                vBuf.clear()
+                val size = vex.readSampleData(vBuf, 0)
+                if (size < 0) {
+                    vTime = -1L
+                    continue
+                }
+                info.set(0, size, vTime, vex.sampleFlags)
+                muxer.writeSampleData(vTrack, vBuf, info)
+                vex.advance()
+                vTime = vex.sampleTime
+                if (durationUs > 0 && vTime - lastReport > 250_000L) {
+                    lastReport = vTime
+                    onProgress((vTime.toFloat() / durationUs).coerceIn(0f, 1f))
+                }
+            }
+        }
+        onProgress(1f)
+    }
+
     // ---------- audio extraction / transcoding ----------
 
     /**
@@ -192,9 +242,12 @@ object MediaPipeline {
     fun extractAudioToFile(
         context: Context, source: Uri, out: File, mono16k: Boolean,
         onProgress: (Float) -> Unit, cancelled: () -> Boolean
-    ) {
-        if (!mono16k && audioMime(context, source) == AAC) streamCopyAudio(context, source, out, onProgress, cancelled)
-        else transcodeToAac(context, source, out, if (mono16k) 16000 else 0, if (mono16k) 32000 else 96000, onProgress, cancelled)
+    ): Int {
+        if (!mono16k && audioMime(context, source) == AAC) {
+            streamCopyAudio(context, source, out, onProgress, cancelled)
+            return -1
+        }
+        return transcodeToAac(context, source, out, if (mono16k) 16000 else 0, if (mono16k) 32000 else 96000, onProgress, cancelled)
     }
 
     private fun streamCopyAudio(context: Context, source: Uri, out: File, onProgress: (Float) -> Unit, cancelled: () -> Boolean) {
@@ -230,7 +283,8 @@ object MediaPipeline {
     fun transcodeToAac(
         context: Context, source: Uri, out: File, targetRate: Int, bitRate: Int,
         onProgress: (Float) -> Unit, cancelled: () -> Boolean
-    ) {
+    ): Int {
+        var peak = 0
         val ex = MediaExtractor()
         var decoder: MediaCodec? = null
         var writer: AacFileWriter? = null
@@ -286,6 +340,7 @@ object MediaPipeline {
                             ob.limit(info.offset + info.size)
                             ob.order(ByteOrder.LITTLE_ENDIAN)
                             val mono = toMono(ob, info.size, channels, pcmFloat)
+                            peak = maxOf(peak, AudioStats.peak(mono))
                             val w = writer ?: run {
                                 val outRate = if (targetRate > 0) targetRate else rate
                                 val nw = AacFileWriter(out, outRate, bitRate)
@@ -307,6 +362,7 @@ object MediaPipeline {
             w.finish()
             finished = true
             onProgress(1f)
+            return peak
         } finally {
             if (!finished) runCatching { writer?.abort() }
             runCatching { decoder?.stop() }
@@ -400,12 +456,11 @@ object MediaPipeline {
             started = true
             val vdur = video.durationMs * 1000L
             val span = 1f - startBase
-            copySamples(vex, m, vt, bufferFor(vf), vdur, 0L, { onProgress(startBase + span * 0.85f * it) }, cancelled)
-            val ae2 = aex
-            if (at >= 0 && ae2 != null && af != null) {
-                copySamples(ae2, m, at, bufferFor(af), durationUs(af), if (vdur > 0) vdur + 200_000L else 0L,
-                    { onProgress(startBase + span * (0.85f + 0.15f * it)) }, cancelled)
-            }
+            // Video and audio are written in timestamp order (interleaved) so players find both tracks and RAM stays low.
+            interleave(
+                vex, vt, bufferFor(vf), aex, at, if (af != null) bufferFor(af) else 1,
+                if (vdur > 0) vdur + 200_000L else 0L, m, vdur, { onProgress(startBase + span * it) }, cancelled
+            )
             m.stop()
             started = false
         } catch (t: CancelledException) {

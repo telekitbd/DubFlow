@@ -1,12 +1,15 @@
 package com.dubflow.app
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,6 +45,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,13 +60,19 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<Uri?>(null)
+    private var resumeTick by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         incoming = sharedVideo(intent)
         setContent {
-            DubFlowTheme { DubFlowApp(incoming) { incoming = null } }
+            DubFlowTheme { DubFlowApp(incoming, resumeTick) { incoming = null } }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeTick++
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -95,9 +105,20 @@ fun shareResult(context: Context, uri: Uri, mime: String) {
     try { context.startActivity(chooser) } catch (e: ActivityNotFoundException) { /* nothing to share with */ }
 }
 
+/** Opens the phone's text-to-speech settings so the user can download offline voice data. */
+fun openVoiceSettings(context: Context) {
+    val tries = listOf(Intent("com.android.settings.TTS_SETTINGS"), Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+    for (i in tries) {
+        try {
+            context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (e: Exception) { /* try the next one */ }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DubFlowApp(incoming: Uri?, onIncomingHandled: () -> Unit) {
+fun DubFlowApp(incoming: Uri?, resumeTick: Int, onIncomingHandled: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = remember { ProjectState(context.applicationContext, scope) }
@@ -114,6 +135,20 @@ fun DubFlowApp(incoming: Uri?, onIncomingHandled: () -> Unit) {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             state.pickCustomAudio(uri)
+        }
+    }
+    val vaultScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { state.refreshVault() }
+    val vaultPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { state.refreshVault() }
+    val enableVault: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
+            try { vaultScreen.launch(i) } catch (e: Exception) {
+                try { vaultScreen.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } catch (e2: Exception) {
+                    state.notice = "Could not open the storage permission screen."
+                }
+            }
+        } else {
+            vaultPermission.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
         }
     }
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -134,6 +169,7 @@ fun DubFlowApp(incoming: Uri?, onIncomingHandled: () -> Unit) {
             pendingVideo = null
         }
     }
+    LaunchedEffect(resumeTick) { state.refreshVault() }
     LaunchedEffect(state.transcript, state.translated, state.sourceLang, state.targetLang) {
         delay(700)
         state.persistText()
@@ -241,13 +277,13 @@ fun DubFlowApp(incoming: Uri?, onIncomingHandled: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (state.page) {
-                    Page.PROJECT -> ProjectScreen(state, pickVideo, { confirmRemove = true },
+                    Page.PROJECT -> ProjectScreen(state, pickVideo, { confirmRemove = true }, enableVault,
                         { u, m -> openResult(context, u, m) }, { u, m -> shareResult(context, u, m) })
                     Page.TRANSCRIPT -> TranscriptScreen(state, startSpeech)
                     Page.TRANSLATE -> TranslateScreen(state)
                     Page.VOICE -> VoiceScreen(state, pickAudio,
                         { u, m -> openResult(context, u, m) }, { u, m -> shareResult(context, u, m) })
-                    Page.SETTINGS -> SettingsScreen(state)
+                    Page.SETTINGS -> SettingsScreen(state, enableVault) { openVoiceSettings(context) }
                 }
             }
         }

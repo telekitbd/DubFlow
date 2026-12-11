@@ -11,8 +11,8 @@ android {
         applicationId = "com.dubflow.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.4.0"
     }
     // Keep Java and Kotlin bytecode targets aligned for Gradle validation.
     compileOptions {
@@ -38,5 +38,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // On-device (offline) translation + language detection
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

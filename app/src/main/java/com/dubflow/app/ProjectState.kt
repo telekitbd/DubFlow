@@ -33,6 +33,7 @@ object Keys {
     const val GOOGLE_TTS = "google_tts_key"
     const val AZURE_KEY = "azure_key"
     const val AZURE_REGION = "azure_region"
+    const val ENGINE = "engine" // "device" = phone CPU/RAM (offline), "cloud" = your own API keys
 }
 
 /** Holds the whole project (video, text, voices, settings) and runs every long job with progress + cancel. */
@@ -71,11 +72,20 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         private set
     var customAudioName by mutableStateOf("")
         private set
-    var audioChoice by mutableStateOf(AudioChoice.MUTE)
+    var audioChoice by mutableStateOf(AudioChoice.ORIGINAL)
     var lastExport by mutableStateOf<JobResult?>(null)
         private set
 
     val settings = mutableStateMapOf<String, String>()
+
+    private val persistedKeys = listOf(
+        Keys.GROQ, Keys.GEMINI, Keys.GEMINI_MODEL, Keys.HF, Keys.LIBRE_URL, Keys.LIBRE_KEY, Keys.ELEVEN_KEY,
+        Keys.ELEVEN_FEMALE, Keys.ELEVEN_MALE, Keys.SARVAM, Keys.GOOGLE_TTS, Keys.AZURE_KEY, Keys.AZURE_REGION, Keys.ENGINE
+    )
+    var vaultAccess by mutableStateOf(SettingsVault.hasAccess(app))
+        private set
+    var vaultHasFile by mutableStateOf(false)
+        private set
 
     val isBusy: Boolean get() = job?.running == true
     val hasContent: Boolean get() = video != null || transcript.isNotBlank() || translated.isNotBlank()
@@ -87,11 +97,13 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         }
         settings[Keys.GEMINI_MODEL] = settingsPrefs.getString(Keys.GEMINI_MODEL, "gemini-flash-latest") ?: "gemini-flash-latest"
         settings[Keys.LIBRE_URL] = settingsPrefs.getString(Keys.LIBRE_URL, "") ?: ""
+        settings[Keys.ENGINE] = settingsPrefs.getString(Keys.ENGINE, "device") ?: "device"
         val g = prefs.getString("genders", "") ?: ""
         for (pair in g.split(";")) {
             val kv = pair.split("=")
             if (kv.size == 2) genders[kv[0]] = if (kv[1] == "M") Gender.MALE else Gender.FEMALE
         }
+        refreshVault()
         restoreProject()
     }
 
@@ -99,9 +111,56 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
 
     fun setting(key: String): String = settings[key] ?: ""
 
+    val isDeviceEngine: Boolean get() = setting(Keys.ENGINE) != "cloud"
+
     fun setSetting(key: String, value: String) {
         settings[key] = value
         settingsPrefs.edit().putString(key, value).apply()
+        writeVault()
+    }
+
+    /** Re-checks storage access (call after the permission screen). Restores keys after a reinstall, then saves a fresh copy. */
+    fun refreshVault() {
+        vaultAccess = SettingsVault.hasAccess(app)
+        if (!vaultAccess) {
+            vaultHasFile = false
+            return
+        }
+        val stored = SettingsVault.read()
+        if (stored != null) {
+            for ((k, v) in stored) {
+                if (k !in persistedKeys || v.isBlank()) continue
+                val have = settingsPrefs.getString(k, "").orEmpty()
+                if (have.isBlank()) {
+                    settings[k] = v
+                    settingsPrefs.edit().putString(k, v).apply()
+                }
+            }
+        }
+        writeVault()
+    }
+
+    private fun writeVault() {
+        if (!vaultAccess) return
+        scope.launch(Dispatchers.IO) {
+            val ok = SettingsVault.write(persistedKeys.associateWith { setting(it) })
+            withContext(Dispatchers.Main) { vaultHasFile = ok && SettingsVault.exists() }
+        }
+    }
+
+    /** The only way saved keys are removed: wipes the app copy and the permanent copy. */
+    fun deleteAllKeys() {
+        val e = settingsPrefs.edit()
+        for (k in persistedKeys) {
+            e.remove(k)
+            settings[k] = ""
+        }
+        e.apply()
+        settings[Keys.GEMINI_MODEL] = "gemini-flash-latest"
+        settings[Keys.ENGINE] = "device"
+        SettingsVault.delete()
+        vaultHasFile = false
+        notice = "All saved keys were deleted."
     }
 
     fun config() = ProviderConfig(
@@ -115,7 +174,7 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
 
     fun translateProviderLabel(): String {
         val c = config()
-        return if (c.geminiKey.isNotBlank()) "Gemini" else if (c.libreUrl.isNotBlank()) "LibreTranslate" else ""
+        return if (isDeviceEngine) "this phone (offline)" else if (c.geminiKey.isNotBlank()) "Gemini" else if (c.libreUrl.isNotBlank()) "LibreTranslate" else ""
     }
 
     // ---------- small state helpers ----------
@@ -240,7 +299,7 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         dubAudio = null
         dubReport = ""
         lastExport = null
-        audioChoice = AudioChoice.MUTE
+        audioChoice = AudioChoice.ORIGINAL
         persistText()
     }
 
@@ -303,11 +362,12 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         }
         launchJob(JobKind.EXTRACT, "Extracting audio", "Reading audio track…") { report ->
             val tmp = File(tempDir, "extract.m4a")
-            MediaPipeline.extractAudioToFile(app, Uri.fromFile(v.file), tmp, false, { report(it * 0.85f, null) }, { cancelRequested })
+            val peak = MediaPipeline.extractAudioToFile(app, Uri.fromFile(v.file), tmp, false, { report(it * 0.85f, null) }, { cancelRequested })
             report(0.85f, "Saving to Music/DubFlow…")
             val name = "DubFlow_Audio_${stamp()}.m4a"
             val uri = MediaPipeline.publish(app, tmp, name, "audio/mp4", false, { report(0.85f + it * 0.15f, null) }, { cancelRequested })
-            JobResult("Saved to Music/DubFlow/$name", uri, "audio/mp4")
+            val warn = if (peak in 0..99) " ⚠ The audio in this video is almost silent." else ""
+            JobResult("Saved to Music/DubFlow/$name$warn", uri, "audio/mp4")
         }
     }
 
@@ -404,8 +464,9 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
     fun translate() {
         if (transcript.isBlank()) { notice = "The transcript is empty."; return }
         val cfg = config()
-        if (cfg.geminiKey.isBlank() && cfg.libreUrl.isBlank()) {
-            notice = "Add a Gemini API key (free) or a LibreTranslate URL in Settings."
+        val device = isDeviceEngine
+        if (!device && cfg.geminiKey.isBlank() && cfg.libreUrl.isBlank()) {
+            notice = "Add a Gemini API key (free) or a LibreTranslate URL in Settings, or switch to On this phone."
             page = Page.SETTINGS
             return
         }
@@ -414,7 +475,12 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
         val tgt = targetLang
         var out = ""
         launchJob(JobKind.TRANSLATE, "Translating to $tgt", "Starting…", onSuccess = { translated = out }) { report ->
-            val r = api.translateSegments(segs, src, tgt, cfg, { report(it, "Translating with ${translateProviderLabel()}…") }, { cancelRequested })
+            val r = if (device) {
+                val texts = OnDeviceTranslator.translate(segs.map { it.text }, src, tgt, { p, step -> report(p, step) }, { cancelRequested })
+                segs.mapIndexed { i, sg -> sg.copy(text = texts.getOrNull(i)?.takeIf { it.isNotBlank() } ?: sg.text) }
+            } else {
+                api.translateSegments(segs, src, tgt, cfg, { report(it, "Translating with ${translateProviderLabel()}…") }, { cancelRequested })
+            }
             out = TranscriptUtils.format(r)
             JobResult("${r.size} lines translated")
         }
@@ -425,8 +491,9 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
     fun renderVoice() {
         if (translated.isBlank()) { notice = "Translate first, or paste the translated text."; return }
         val cfg = config()
-        if (cfg.ttsProviders().isEmpty()) {
-            notice = "Add at least one voice provider in Settings."
+        val device = isDeviceEngine
+        if (!device && cfg.ttsProviders().isEmpty()) {
+            notice = "Add a voice provider in Settings, or switch to On this phone."
             page = Page.SETTINGS
             return
         }
@@ -443,15 +510,30 @@ class ProjectState(private val app: Context, private val scope: CoroutineScope) 
             prefs.edit().putString("dubReport", it.note).apply()
         }) { report ->
             val tmp = File(tempDir, "dub_tmp.m4a")
-            val rep = DubRenderer.render(api, cfg, segs, lang, { gmap[it] ?: Gender.FEMALE }, total, speed, tmp,
-                { p, s -> report(p, s) }, { cancelRequested })
-            val dest = File(workDir, "dub.m4a")
-            dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, true)
-                tmp.delete()
+            var phoneVoice: OnDeviceTts? = null
+            try {
+                val synth: (String, Gender) -> SpeechResult
+                if (device) {
+                    report(null, "Starting the phone's voice engine…")
+                    val t = OnDeviceTts(app)
+                    phoneVoice = t
+                    t.start(lang)?.let { error(it) }
+                    synth = { text, g -> t.speak(text, g) }
+                } else {
+                    synth = { text, g -> api.synthesize(text, lang, g, cfg) }
+                }
+                val rep = DubRenderer.render(synth, segs, { gmap[it] ?: Gender.FEMALE }, total, speed, tmp,
+                    { p, s -> report(p, s) }, { cancelRequested })
+                val dest = File(workDir, "dub.m4a")
+                dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, true)
+                    tmp.delete()
+                }
+                JobResult(rep.summary())
+            } finally {
+                phoneVoice?.shutdown()
             }
-            JobResult(rep.summary())
         }
     }
 

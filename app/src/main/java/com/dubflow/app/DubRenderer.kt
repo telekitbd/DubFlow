@@ -23,7 +23,7 @@ object DubRenderer {
     }
 
     fun render(
-        api: AiProviderClient, cfg: ProviderConfig, segments: List<Segment>, language: String,
+        synth: (String, Gender) -> SpeechResult, segments: List<Segment>,
         genderOf: (String) -> Gender, totalMs: Long, maxSpeed: Float, out: File,
         onProgress: (Float, String) -> Unit, cancelled: () -> Boolean
     ): Report {
@@ -41,7 +41,7 @@ object DubRenderer {
             if (cancelled()) throw CancelledException()
             val seg = segments[i]
             onProgress(0.8f * i / n, "Speaking line ${i + 1} of $n")
-            val res = api.synthesize(seg.text, language, genderOf(seg.speaker), cfg)
+            val res = synth(seg.text, genderOf(seg.speaker))
             val pcm = res.pcm
             if (pcm == null) {
                 failed++
@@ -69,6 +69,12 @@ object DubRenderer {
             placed.add(Placed(seg.startMs * RATE / 1000, samples))
         }
         if (placed.isEmpty()) error("No voice could be generated: ${firstError ?: "unknown error"}")
+
+        // Silence guard + auto gain: a quiet or empty voice track is the classic "no sound" export.
+        var peak = 0
+        for (p in placed) peak = maxOf(peak, AudioStats.peak(p.samples))
+        if (peak < 150) error("The generated voice is silent. Check the voice provider or the phone's voice data, then try again.")
+        val gain = if (peak < 20000) minOf(4f, 26000f / peak) else 1f
 
         val sorted = placed.sortedBy { it.start }
         var total = totalMs * RATE / 1000
@@ -99,7 +105,7 @@ object DubRenderer {
                     }
                     k++
                 }
-                for (j in 0 until len) chunk[j] = acc[j].coerceIn(-32768, 32767).toShort()
+                for (j in 0 until len) chunk[j] = (acc[j] * gain).toInt().coerceIn(-32768, 32767).toShort()
                 w.write(chunk, len)
                 pos += len
                 if (pos - lastReport > RATE * 2L) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 - On-device dubbing, permanent keys, UI refresh
+- Keys are mirrored to DubFlow/settings.json (MANAGE_EXTERNAL_STORAGE / legacy storage permission) and restored after reinstall; "Delete all saved keys" is the only way to remove them.
+- Added the "On this phone" engine: ML Kit offline translation + Android TextToSpeech voices (male/female via voice names or pitch).
+- Fixed silent exports: default audio choice is now Original, video/audio samples are interleaved, silent/quiet voice tracks are detected and boosted, silent extractions are flagged.
+- Redesigned screens (pipeline tracker, device card, previews, tile pickers, key status).
+
 ## 0.2.1 - Build reliability fixes
 - Explicitly provision Gradle 8.9 and Android SDK 35 in GitHub Actions.
 - Compile the debug APK before running test and lint diagnostics.
